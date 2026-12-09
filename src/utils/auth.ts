@@ -14,6 +14,13 @@ interface StoredAccount {
   passwordHash: string;
 }
 
+interface VersionedSessionEnvelope {
+  version: number;
+  updatedAt: string;
+  sessions: SessionItem[];
+}
+
+export const STORAGE_SCHEMA_VERSION = 1;
 const ACCOUNTS_KEY = 'devmate-accounts';
 const CURRENT_USER_KEY = 'devmate-current-user';
 const SESSIONS_PREFIX = 'devmate-sessions-';
@@ -59,7 +66,7 @@ function readAccounts(store?: Storage): StoredAccount[] {
   const raw = store?.getItem(ACCOUNTS_KEY);
   if (!raw) return [];
   try {
-    const parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as StoredAccount[]) : [];
   } catch {
     return [];
@@ -194,23 +201,43 @@ export function compactSessionsForStorage(sessions: SessionItem[]): SessionItem[
   }));
 }
 
+function isValidSessionItem(value: unknown): value is SessionItem {
+  if (!value || typeof value !== 'object') return false;
+  const item = value as Partial<SessionItem>;
+  return (
+    typeof item.id === 'string' &&
+    typeof item.title === 'string' &&
+    Boolean(item.scan) &&
+    Array.isArray(item.scan?.files)
+  );
+}
+
 /**
- * Loads saved session history scoped to a specific user ID.
+ * Loads schema-versioned session history scoped to a specific user ID, migrating legacy formats safely.
  */
 export function loadUserSessions(userId: string, storage?: Storage): SessionItem[] {
   const store = getStore(storage);
   const raw = store?.getItem(`${SESSIONS_PREFIX}${userId}`);
   if (!raw) return [];
   try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SessionItem[]) : [];
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter(isValidSessionItem);
+    }
+    if (parsed && typeof parsed === 'object') {
+      const envelope = parsed as Partial<VersionedSessionEnvelope>;
+      if (envelope.version === STORAGE_SCHEMA_VERSION && Array.isArray(envelope.sessions)) {
+        return envelope.sessions.filter(isValidSessionItem);
+      }
+    }
+    return [];
   } catch {
     return [];
   }
 }
 
 /**
- * Saves bounded session history scoped to a specific user ID.
+ * Saves schema-versioned, bounded session history scoped to a specific user ID.
  */
 export function saveUserSessions(
   userId: string,
@@ -218,6 +245,51 @@ export function saveUserSessions(
   storage?: Storage
 ): void {
   const store = getStore(storage);
-  const compacted = compactSessionsForStorage(sessions);
-  safeSetItem(store, `${SESSIONS_PREFIX}${userId}`, JSON.stringify(compacted));
+  const envelope: VersionedSessionEnvelope = {
+    version: STORAGE_SCHEMA_VERSION,
+    updatedAt: new Date().toISOString(),
+    sessions: compactSessionsForStorage(sessions),
+  };
+  safeSetItem(store, `${SESSIONS_PREFIX}${userId}`, JSON.stringify(envelope));
+}
+
+/**
+ * Removes all saved session history for a given user ID.
+ */
+export function clearUserSessions(userId: string, storage?: Storage): void {
+  const store = getStore(storage);
+  try {
+    store?.removeItem(`${SESSIONS_PREFIX}${userId}`);
+  } catch {
+    // Ignore storage removal errors gracefully
+  }
+}
+
+/**
+ * Formats a session and its analysis result as a clean Markdown report for download/export.
+ */
+export function formatSessionAsMarkdown(session: SessionItem): string {
+  const lines: string[] = [
+    `# DevMate Report: ${session.title}`,
+    `- **Created:** ${session.createdAt}`,
+    `- **Files Scanned:** ${session.scan.totalFiles} (${session.scan.totalLines} lines)`,
+  ];
+
+  if (session.result) {
+    lines.push(
+      `- **Tool:** ${session.result.actionTitle}`,
+      `- **Mode:** ${session.result.mode === 'gemini' ? 'Gemini AI' : 'Local Mode'}`,
+      '',
+      `## Summary`,
+      session.result.summary
+    );
+    for (const sec of session.result.sections) {
+      lines.push('', `### ${sec.heading}`, sec.body);
+      if (sec.code) {
+        lines.push('', '```' + (sec.codeLang || ''), sec.code, '```');
+      }
+    }
+  }
+
+  return lines.join('\n');
 }

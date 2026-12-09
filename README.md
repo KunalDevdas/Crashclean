@@ -62,10 +62,10 @@ gcloud run deploy devmate --source . --port 8080 --allow-unauthenticated
 
 | Criterion | How DevMate Meets It |
 | :--- | :--- |
-| **01. Code Quality** | Modular TypeScript architecture (`src/types/`, `src/utils/`, `src/App.tsx`) with strict typing, clear naming, and zero-bloat CSS. |
-| **02. Security** | Zero hardcoded API keys or secrets; environment-based config (`.env.example`), SHA-256 auth hashing, file size/type validation, and automatic skipping of `.git`/`node_modules`/binaries. |
-| **03. Efficiency** | Lightweight Vite + React bundle with dynamic `@google/genai` code-splitting, zero heavy UI frameworks, and fast client-side parsing. |
-| **04. Testing** | Automated Vitest unit/integration suite (`src/utils/__tests__/devmate.test.ts`) covering file parsing, all 4 analyzers, Gemini fallback, theme persistence, and auth scoping. |
-| **05. Accessibility** | Semantic HTML (`<aside>`, `<main>`, `<header>`, `<nav>`), ARIA labels, keyboard focus indicators, and high-contrast `#17161B` / `#F4F4FA` surfaces. |
-| **06. Problem Statement Alignment** | Focused strictly on Challenge 4 (Developer Tools & AI Engineering): crash & folder explanation, edge-case testing, branch cleanup, and release/standup summaries. |
-| **07. Use of Google Services** | Built with **Google Antigravity**, powered by `@google/genai` (`VITE_GEMINI_API_KEY`) + direct **Gemini** handoff (`https://gemini.google.com/app?q=...`), and **Google Cloud Run** container deployment (`Dockerfile`). |
+| **01. Code Quality** | Modular TypeScript architecture (`src/components/`, `src/hooks/`, `src/services/`, `src/utils/`, `api/`) with strict typing, zero `any`, ErrorBoundary, and zero-bloat CSS. |
+| **02. Security** | Zero client-side API keys or `@google/genai` in browser chunks; server-side `/api/analyze` proxy reading `process.env.GEMINI_API_KEY`, secret redaction, SHA-256 auth hashing, and security headers. |
+| **03. Efficiency** | Lightweight Vite + React bundle (~230 kB JS total, zero AI SDK bloat in client), lazy-loaded modal, concurrent file reading, and bounded schema-versioned `localStorage`. |
+| **04. Testing** | Automated Vitest + React Testing Library suite covering UI workflows, persistence, mocked `/api/analyze` Gemini proxy, and all 4 analyzers. |
+| **05. Accessibility** | WCAG AA semantic HTML (`<aside>`, `<main>`, `<header>`, `<nav>`), skip-to-content link, ARIA live regions, `Escape`/keyboard navigation, and high-contrast `#17161B` / `#F4F4FA` surfaces. |
+| **06. Problem Statement Alignment** | Focused strictly on Challenge 4 (Developer Tools & AI Engineering): crash & folder explanation, edge-case testing, branch cleanup, release/standup summaries, re-run & export. |
+| **07. Use of Google Services** | Built with **Google Antigravity**, powered by server-side **Gemini API (`@google/genai`)** via `/api/analyze` + direct **Gemini** handoff, and **Google Cloud Run** container deployment (`Dockerfile`). |

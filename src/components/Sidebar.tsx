@@ -6,6 +6,8 @@ interface SidebarProps {
   activeSessionId: string | null;
   onNewSession: () => void;
   onSelectSession: (id: string) => void;
+  onDeleteSession: (id: string) => void;
+  onClearHistory: () => void;
 }
 
 /**
@@ -17,6 +19,8 @@ export function Sidebar({
   activeSessionId,
   onNewSession,
   onSelectSession,
+  onDeleteSession,
+  onClearHistory,
 }: SidebarProps) {
   return (
     <aside
@@ -40,22 +44,48 @@ export function Sidebar({
           <p className="history-empty">No saved sessions yet.</p>
         ) : (
           sessions.map((session) => (
-            <button
+            <div
               key={session.id}
-              type="button"
-              className={`history-item ${session.id === activeSessionId ? 'active' : ''}`}
-              onClick={() => onSelectSession(session.id)}
-              aria-current={session.id === activeSessionId ? 'page' : undefined}
-              tabIndex={isOpen ? 0 : -1}
+              className={`history-row ${session.id === activeSessionId ? 'active' : ''}`}
             >
-              <span className="history-title">{session.title}</span>
-              <span className="history-meta">
-                {session.result?.actionTitle ?? 'Scanned'} · {session.createdAt}
-              </span>
-            </button>
+              <button
+                type="button"
+                className="history-item"
+                onClick={() => onSelectSession(session.id)}
+                aria-current={session.id === activeSessionId ? 'page' : undefined}
+                tabIndex={isOpen ? 0 : -1}
+              >
+                <span className="history-title">{session.title}</span>
+                <span className="history-meta">
+                  {session.result?.actionTitle ?? 'Scanned'} · {session.createdAt}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="history-delete-btn"
+                onClick={() => onDeleteSession(session.id)}
+                aria-label={`Delete session ${session.title}`}
+                tabIndex={isOpen ? 0 : -1}
+              >
+                ×
+              </button>
+            </div>
           ))
         )}
       </nav>
+      {sessions.length > 0 && (
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className="sidebar-toggle clear-history-btn"
+            onClick={onClearHistory}
+            aria-label="Clear all saved session history"
+            tabIndex={isOpen ? 0 : -1}
+          >
+            Clear History
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

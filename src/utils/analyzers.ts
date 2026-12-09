@@ -6,7 +6,7 @@ import {
   ParsedFile,
   ScanSummary,
 } from '../types/devmate';
-import { analyzeWithGemini } from './geminiClient';
+import { requestServerAnalysis } from '../services/analyzeService';
 
 export const ACTION_OPTIONS: readonly ActionOption[] = [
   {
@@ -58,13 +58,13 @@ export async function runAnalysis(
   const option = getActionOption(actionId);
   const generatedAt = formatTimestamp();
 
-  const geminiResult = await analyzeWithGemini(actionId, scan, undefined, targetPath);
-  if (geminiResult.ok) {
+  const serverResult = await requestServerAnalysis(actionId, scan, targetPath);
+  if (serverResult.ok) {
     return {
       actionId,
       actionTitle: option.title,
-      summary: geminiResult.summary,
-      sections: geminiResult.sections,
+      summary: serverResult.summary,
+      sections: serverResult.sections,
       generatedAt,
       mode: 'gemini',
     };
@@ -73,7 +73,7 @@ export async function runAnalysis(
   const localResult = runLocalAnalysis(actionId, scan, targetPath);
   return {
     ...localResult,
-    notice: geminiResult.notice,
+    notice: serverResult.notice,
   };
 }
 

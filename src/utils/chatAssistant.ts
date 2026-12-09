@@ -1,6 +1,6 @@
 import { AnalysisResult, ScanSummary } from '../types/devmate';
 import { explainFolderOrFiles } from './analyzers';
-import { askGeminiFollowUp } from './geminiClient';
+import { requestServerFollowUp } from '../services/analyzeService';
 import { redactSecrets } from './sanitizer';
 
 export interface ChatMessage {
@@ -107,7 +107,7 @@ export async function answerFollowUpAsync(
   const local = answerFollowUpQuestion(question, scan, result);
   if (!local.handoffUrl) return local;
 
-  const aiReply = await askGeminiFollowUp(question, scan, result);
+  const aiReply = await requestServerFollowUp(question, scan, result);
   if (aiReply) {
     return {
       id: `msg-${Date.now()}`,

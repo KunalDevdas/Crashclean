@@ -1,36 +1,38 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useState } from 'react';
 import { ActionOptionId, ScanSummary, SessionItem } from './types/devmate';
 import { parsePastedInput, parseUploadedFiles } from './utils/fileParser';
 import { ACTION_OPTIONS, runAnalysis } from './utils/analyzers';
 import { answerFollowUpAsync, ChatMessage } from './utils/chatAssistant';
-import { applyTheme, getInitialTheme, ThemeMode, toggleThemeMode } from './utils/theme';
-import {
-  AuthUser,
-  continueAsGuest,
-  getCurrentUser,
-  loadUserSessions,
-  saveUserSessions,
-  signInUser,
-  signOutUser,
-  signUpUser,
-} from './utils/auth';
+import { useTheme } from './hooks/useTheme';
+import { useAuth } from './hooks/useAuth';
+import { useSessions } from './hooks/useSessions';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { UploadArea } from './components/UploadArea';
 import { AnalysisOutput } from './components/AnalysisOutput';
-import { AuthModal } from './components/AuthModal';
+
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+);
 
 /**
  * Root DevMate workspace implementing the Gemini-style sidebar + output stream flow.
  */
 export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
-  const [user, setUser] = useState<AuthUser>(() => getCurrentUser() ?? continueAsGuest());
-  const [sessions, setSessions] = useState<SessionItem[]>(() =>
-    loadUserSessions(user.id)
-  );
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const { theme, toggleTheme } = useTheme();
+  const { user, submitAuth, switchToGuest, signOut } = useAuth();
+  const {
+    sessions,
+    activeSession,
+    activeSessionId,
+    setActiveSessionId,
+    upsertSession,
+    deleteSession,
+    clearAllSessions,
+    exportSession,
+  } = useSessions(user.id);
+
   const [currentScan, setCurrentScan] = useState<ScanSummary | null>(null);
   const [selectedAction, setSelectedAction] = useState<ActionOptionId | null>(null);
   const [targetPath, setTargetPath] = useState('');
@@ -41,20 +43,11 @@ export function App() {
   const [isReplying, setIsReplying] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  useEffect(() => {
-    applyTheme(theme);
-  }, [theme]);
-
-  useEffect(() => {
-    saveUserSessions(user.id, sessions);
-  }, [user.id, sessions]);
-
-  const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
   const displayedScan = activeSession ? activeSession.scan : currentScan;
   const displayedAction = activeSession ? activeSession.selectedAction : selectedAction;
   const displayedResult = activeSession ? activeSession.result : null;
 
-  function handleNewSession() {
+  const handleNewSession = useCallback(() => {
     setActiveSessionId(null);
     setCurrentScan(null);
     setSelectedAction(null);
@@ -62,115 +55,108 @@ export function App() {
     setPasteText('');
     setChatMessages([]);
     setChatInput('');
-  }
+  }, [setActiveSessionId]);
 
-  async function handleFiles(fileList: FileList | null) {
-    if (!fileList || fileList.length === 0) return;
-    const scan = await parseUploadedFiles(fileList);
-    setActiveSessionId(null);
-    setCurrentScan(scan);
-    setSelectedAction(null);
-    setChatMessages([]);
-  }
+  const handleFiles = useCallback(
+    async (fileList: FileList | null) => {
+      if (!fileList || fileList.length === 0) return;
+      const scan = await parseUploadedFiles(fileList);
+      setActiveSessionId(null);
+      setCurrentScan(scan);
+      setSelectedAction(null);
+      setChatMessages([]);
+    },
+    [setActiveSessionId]
+  );
 
-  function handlePasteAnalyze() {
+  const handlePasteAnalyze = useCallback(() => {
     if (!pasteText.trim()) return;
     const scan = parsePastedInput(pasteText);
     setActiveSessionId(null);
     setCurrentScan(scan);
     setSelectedAction(null);
     setChatMessages([]);
-  }
+  }, [pasteText, setActiveSessionId]);
 
-  async function handleSelectOption(optionId: ActionOptionId) {
-    const scan = displayedScan;
-    if (!scan || isAnalyzing) return;
+  const handleSelectOption = useCallback(
+    async (optionId: ActionOptionId) => {
+      const scan = displayedScan;
+      if (!scan || isAnalyzing) return;
 
-    setIsAnalyzing(true);
-    setSelectedAction(optionId);
-    try {
-      const result = await runAnalysis(optionId, scan, targetPath);
-      const id = activeSession ? activeSession.id : `session-${Date.now()}`;
-      const title = scan.files[0]?.name
-        ? `${scan.files[0].name}${scan.totalFiles > 1 ? ` +${scan.totalFiles - 1}` : ''}`
-        : 'Pasted Snippet';
+      setIsAnalyzing(true);
+      setSelectedAction(optionId);
+      try {
+        const result = await runAnalysis(optionId, scan, targetPath);
+        const id = activeSession ? activeSession.id : `session-${Date.now()}`;
+        const title = scan.files[0]?.name
+          ? `${scan.files[0].name}${scan.totalFiles > 1 ? ` +${scan.totalFiles - 1}` : ''}`
+          : 'Pasted Snippet';
 
-      const newSession: SessionItem = {
-        id,
-        title,
-        createdAt: result.generatedAt,
-        scan,
-        selectedAction: optionId,
-        result,
+        const newSession: SessionItem = {
+          id,
+          title,
+          createdAt: result.generatedAt,
+          scan,
+          selectedAction: optionId,
+          result,
+        };
+
+        upsertSession(newSession);
+        setChatMessages([]);
+      } finally {
+        setIsAnalyzing(false);
+      }
+    },
+    [activeSession, displayedScan, isAnalyzing, targetPath, upsertSession]
+  );
+
+  const handleAuthSubmit = useCallback(
+    async (
+      mode: 'signin' | 'signup',
+      email: string,
+      password: string,
+      name: string
+    ): Promise<string | null> => {
+      const res = await submitAuth(mode, email, password, name);
+      if (!res.ok) return res.error;
+      setAuthModalOpen(false);
+      return null;
+    },
+    [submitAuth]
+  );
+
+  const handleContinueGuest = useCallback(() => {
+    switchToGuest();
+    setAuthModalOpen(false);
+  }, [switchToGuest]);
+
+  const handleSignOut = useCallback(() => {
+    signOut();
+  }, [signOut]);
+
+  const handleSendChat = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      const question = chatInput.trim();
+      if (!question || !displayedScan || !displayedResult || isReplying) return;
+
+      const userMsg: ChatMessage = {
+        id: `user-${Date.now()}`,
+        role: 'user',
+        text: question,
       };
-
-      setSessions((prev) => {
-        const exists = prev.some((s) => s.id === id);
-        return exists ? prev.map((s) => (s.id === id ? newSession : s)) : [newSession, ...prev];
-      });
-      setActiveSessionId(id);
-      setChatMessages([]);
-    } finally {
-      setIsAnalyzing(false);
-    }
-  }
-
-  async function handleAuthSubmit(
-    mode: 'signin' | 'signup',
-    email: string,
-    password: string,
-    name: string
-  ): Promise<string | null> {
-    const res =
-      mode === 'signup'
-        ? await signUpUser(email, password, name)
-        : await signInUser(email, password);
-
-    if (!res.ok) return res.error;
-
-    setUser(res.user);
-    setSessions(loadUserSessions(res.user.id));
-    setActiveSessionId(null);
-    setAuthModalOpen(false);
-    return null;
-  }
-
-  function handleContinueGuest() {
-    const guest = continueAsGuest();
-    setUser(guest);
-    setSessions(loadUserSessions(guest.id));
-    setActiveSessionId(null);
-    setAuthModalOpen(false);
-  }
-
-  function handleSignOut() {
-    signOutUser();
-    const guest = continueAsGuest();
-    setUser(guest);
-    setSessions(loadUserSessions(guest.id));
-    setActiveSessionId(null);
-  }
-
-  async function handleSendChat(e: React.FormEvent) {
-    e.preventDefault();
-    const question = chatInput.trim();
-    if (!question || !displayedScan || !displayedResult || isReplying) return;
-
-    const userMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
-      role: 'user',
-      text: question,
-    };
-    setChatMessages((prev) => [...prev, userMsg]);
-    setChatInput('');
-    setIsReplying(true);
-    try {
-      const reply = await answerFollowUpAsync(question, displayedScan, displayedResult);
-      setChatMessages((prev) => [...prev, reply]);
-    } finally {
-      setIsReplying(false);
-    }
-  }
+      setChatMessages((prev) => [...prev, userMsg]);
+      setChatInput('');
+      setIsReplying(true);
+      try {
+        const reply = await answerFollowUpAsync(question, displayedScan, displayedResult);
+        setChatMessages((prev) => [...prev, reply]);
+      } finally {
+        setIsReplying(false);
+      }
+    },
+    [chatInput, displayedResult, displayedScan, isReplying]
+  );
 
   return (
     <div className="app-shell">
@@ -184,6 +170,8 @@ export function App() {
         activeSessionId={activeSessionId}
         onNewSession={handleNewSession}
         onSelectSession={setActiveSessionId}
+        onDeleteSession={deleteSession}
+        onClearHistory={clearAllSessions}
       />
 
       <div className="main-area">
@@ -192,7 +180,7 @@ export function App() {
           theme={theme}
           user={user}
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
-          onToggleTheme={() => setTheme((prev) => toggleThemeMode(prev))}
+          onToggleTheme={toggleTheme}
           onOpenAuthModal={() => setAuthModalOpen(true)}
           onSignOut={handleSignOut}
         />
@@ -266,7 +254,18 @@ export function App() {
 
             {displayedResult && !isAnalyzing && (
               <>
-                <AnalysisOutput result={displayedResult} />
+                <AnalysisOutput
+                  result={displayedResult}
+                  isBusy={isAnalyzing}
+                  onRerun={
+                    displayedAction
+                      ? () => void handleSelectOption(displayedAction)
+                      : undefined
+                  }
+                  onExport={
+                    activeSession ? () => exportSession(activeSession) : undefined
+                  }
+                />
 
                 {chatMessages.map((msg) => (
                   <div
@@ -318,12 +317,16 @@ export function App() {
         </main>
       </div>
 
-      <AuthModal
-        isOpen={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        onSubmitAuth={handleAuthSubmit}
-        onContinueGuest={handleContinueGuest}
-      />
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            isOpen={authModalOpen}
+            onClose={() => setAuthModalOpen(false)}
+            onSubmitAuth={handleAuthSubmit}
+            onContinueGuest={handleContinueGuest}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

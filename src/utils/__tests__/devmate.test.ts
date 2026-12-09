@@ -1,17 +1,20 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { detectFileKind, parsePastedInput } from '../fileParser';
 import { runAnalysis, runLocalAnalysis } from '../analyzers';
-import { analyzeWithGemini } from '../geminiClient';
+import { requestServerAnalysis } from '../../services/analyzeService';
 import { answerFollowUpQuestion } from '../chatAssistant';
 import { applyTheme, getInitialTheme, toggleThemeMode } from '../theme';
 import {
+  clearUserSessions,
   compactSessionsForStorage,
   continueAsGuest,
+  formatSessionAsMarkdown,
   loadUserSessions,
   saveUserSessions,
   signInUser,
   signOutUser,
   signUpUser,
+  STORAGE_SCHEMA_VERSION,
 } from '../auth';
 import { isSensitiveFilename, redactSecrets, sanitizeRelativePath } from '../sanitizer';
 import { ScanSummary, SessionItem } from '../../types/devmate';
@@ -34,6 +37,10 @@ function createMemoryStorage(): Storage {
   };
 }
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe('DevMate fileParser', () => {
   it('detects log stack traces accurately', () => {
     const kind = detectFileKind(
@@ -44,7 +51,9 @@ describe('DevMate fileParser', () => {
   });
 
   it('parses pasted diff input into a valid ScanSummary', () => {
-    const scan = parsePastedInput('diff --git a/app.ts b/app.ts\n@@ -1,2 +1,3 @@\n+export function sum(a: number) {}');
+    const scan = parsePastedInput(
+      'diff --git a/app.ts b/app.ts\n@@ -1,2 +1,3 @@\n+export function sum(a: number) {}'
+    );
     expect(scan.totalFiles).toBe(1);
     expect(scan.detectedKinds).toContain('diff');
   });
@@ -60,13 +69,18 @@ describe('DevMate 4 analyzers', () => {
   });
 
   it('generates edge-case tests for uploaded code', () => {
-    const scan = parsePastedInput('export function calculateTotal(items: number[]) { return 0; }', 'cart.ts');
+    const scan = parsePastedInput(
+      'export function calculateTotal(items: number[]) { return 0; }',
+      'cart.ts'
+    );
     const result = runLocalAnalysis('test-catcher', scan);
     expect(result.sections[1].code).toContain('calculateTotal');
   });
 
   it('flags stale branches and provides cleanup plan', () => {
-    const scan = parsePastedInput('  feature/old-login-merged\n  fix/typo-2024\n// TODO: temporary workaround');
+    const scan = parsePastedInput(
+      '  feature/old-login-merged\n  fix/typo-2024\n// TODO: temporary workaround'
+    );
     const result = runLocalAnalysis('branch-helper', scan);
     expect(result.sections[1].code).toContain('git branch -d');
   });
@@ -79,22 +93,43 @@ describe('DevMate 4 analyzers', () => {
   });
 });
 
-describe('DevMate Gemini integration & follow-up chat', () => {
-  it('handles missing API key gracefully in analyzeWithGemini', async () => {
+describe('DevMate server proxy client & follow-up chat', () => {
+  it('handles server fallback gracefully when /api/analyze returns fallback notice', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          fallback: true,
+          notice: 'Server GEMINI_API_KEY is not configured; using Local Mode.',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
     const scan = parsePastedInput('Error: missing env var');
-    const res = await analyzeWithGemini('log-explainer', scan, '');
+    const res = await requestServerAnalysis('log-explainer', scan);
     expect(res.ok).toBe(false);
     if (!res.ok) {
       expect(res.notice).toContain('Local Mode');
     }
   });
 
-  it('falls back cleanly to local analysis in runAnalysis when no key is set', async () => {
+  it('uses server Gemini result in runAnalysis when /api/analyze succeeds', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          summary: 'Gemini explained the TypeError in src/app.ts.',
+          sections: [{ heading: 'Root Cause', body: 'Missing null guard on payload.' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
     const scan = parsePastedInput('TypeError: Cannot read properties of null\n    at fn (src/app.ts:10:2)');
     const res = await runAnalysis('log-explainer', scan);
-    expect(res.mode).toBe('local');
-    expect(res.notice).toBeDefined();
-    expect(res.sections[0].body).toContain('src/app.ts');
+    expect(res.mode).toBe('gemini');
+    expect(res.summary).toContain('Gemini explained');
   });
 
   it('answers basic questions locally and provides Gemini handoff for deep questions', () => {
@@ -110,7 +145,7 @@ describe('DevMate Gemini integration & follow-up chat', () => {
   });
 });
 
-describe('DevMate Option 1 folder explanation, Theme, and Auth', () => {
+describe('DevMate Option 1 folder explanation, Theme, and Versioned Auth Persistence', () => {
   it('explains how a specific folder works in plain English in Option 1', () => {
     const scan: ScanSummary = {
       totalFiles: 2,
@@ -160,7 +195,7 @@ describe('DevMate Option 1 folder explanation, Theme, and Auth', () => {
     expect(getInitialTheme(storage)).toBe('light');
   });
 
-  it('supports Sign Up, Sign In, Guest mode, and user-scoped session history', async () => {
+  it('supports schema-versioned persistence, Sign Up/Sign In scoping, clear, and Markdown export', async () => {
     const storage = createMemoryStorage();
     const guest = continueAsGuest(storage);
     expect(guest.isGuest).toBe(true);
@@ -169,20 +204,20 @@ describe('DevMate Option 1 folder explanation, Theme, and Auth', () => {
     expect(signup.ok).toBe(true);
     if (!signup.ok) return;
 
-    saveUserSessions(
-      signup.user.id,
-      [
-        {
-          id: 's1',
-          title: 'auth.log',
-          createdAt: '12:00',
-          scan: parsePastedInput('Error: token expired'),
-          selectedAction: 'log-explainer',
-          result: null,
-        },
-      ],
-      storage
-    );
+    const sampleSession: SessionItem = {
+      id: 's1',
+      title: 'auth.log',
+      createdAt: '12:00',
+      scan: parsePastedInput('Error: token expired'),
+      selectedAction: 'log-explainer',
+      result: runLocalAnalysis('log-explainer', parsePastedInput('Error: token expired')),
+    };
+
+    saveUserSessions(signup.user.id, [sampleSession], storage);
+    const rawSaved = JSON.parse(storage.getItem(`devmate-sessions-${signup.user.id}`) ?? '{}');
+    expect(rawSaved.version).toBe(STORAGE_SCHEMA_VERSION);
+
+    expect(formatSessionAsMarkdown(sampleSession)).toContain('# DevMate Report: auth.log');
 
     signOutUser(storage);
     expect(loadUserSessions('guest', storage)).toHaveLength(0);
@@ -193,13 +228,17 @@ describe('DevMate Option 1 folder explanation, Theme, and Auth', () => {
       const restored = loadUserSessions(signin.user.id, storage);
       expect(restored).toHaveLength(1);
       expect(restored[0].title).toBe('auth.log');
+
+      clearUserSessions(signin.user.id, storage);
+      expect(loadUserSessions(signin.user.id, storage)).toHaveLength(0);
     }
   });
 });
 
 describe('DevMate Security, Efficiency & Analyzer Depth', () => {
   it('redacts API keys, tokens, and prevents path traversal', () => {
-    const raw = 'VITE_GEMINI_API_KEY=AIzaSyDummyKey1234567890123456\nAuthorization: Bearer secret-jwt-token-value';
+    const raw =
+      'GEMINI_API_KEY=AIzaSyDummyKey1234567890123456\nAuthorization: Bearer secret-jwt-token-value';
     const clean = redactSecrets(raw);
     expect(clean).not.toContain('AIzaSyDummyKey1234567890123456');
     expect(clean).not.toContain('secret-jwt-token-value');
@@ -234,11 +273,16 @@ describe('DevMate Security, Efficiency & Analyzer Depth', () => {
   });
 
   it('generates async tests, extracts git authors, and categorizes releases', () => {
-    const asyncScan = parsePastedInput('export async function fetchUser(id: string) { return null; }', 'user.ts');
+    const asyncScan = parsePastedInput(
+      'export async function fetchUser(id: string) { return null; }',
+      'user.ts'
+    );
     const testRes = runLocalAnalysis('test-catcher', asyncScan);
     expect(testRes.sections[1].code).toContain('async () =>');
 
-    const gitScan = parsePastedInput('Author: Alice <alice@example.com>\nDate: 2026-12-09\n// HACK: retry timeout');
+    const gitScan = parsePastedInput(
+      'Author: Alice <alice@example.com>\nDate: 2026-12-09\n// HACK: retry timeout'
+    );
     const branchRes = runLocalAnalysis('branch-helper', gitScan);
     expect(branchRes.sections[2].body).toContain('Author: Alice');
 

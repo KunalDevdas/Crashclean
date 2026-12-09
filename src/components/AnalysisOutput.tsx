@@ -3,12 +3,20 @@ import { AnalysisResult } from '../types/devmate';
 
 interface AnalysisOutputProps {
   result: AnalysisResult;
+  onRerun?: () => void;
+  onExport?: () => void;
+  isBusy?: boolean;
 }
 
 /**
- * Displays the structured output for the chosen developer tool with accessible copyable code blocks.
+ * Displays the structured output for the chosen developer tool with Re-run, Export, and Copy controls.
  */
-export function AnalysisOutput({ result }: AnalysisOutputProps) {
+export function AnalysisOutput({
+  result,
+  onRerun,
+  onExport,
+  isBusy = false,
+}: AnalysisOutputProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   async function handleCopy(code: string, key: string) {
@@ -28,6 +36,27 @@ export function AnalysisOutput({ result }: AnalysisOutputProps) {
         <div className="scan-pills">
           <span className="pill">{result.mode === 'gemini' ? 'Gemini AI' : 'Local Mode'}</span>
           <span className="pill">{result.generatedAt}</span>
+          {onRerun && (
+            <button
+              type="button"
+              className="copy-code-btn"
+              onClick={onRerun}
+              disabled={isBusy}
+              aria-label="Re-run this analysis"
+            >
+              Re-run
+            </button>
+          )}
+          {onExport && (
+            <button
+              type="button"
+              className="copy-code-btn"
+              onClick={onExport}
+              aria-label="Export session report as Markdown"
+            >
+              Export .md
+            </button>
+          )}
         </div>
       </div>
       {result.notice && (

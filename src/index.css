@@ -656,3 +656,61 @@ input:focus-visible {
 [data-theme='dark'] .auth-error {
   color: #FCA5A5;
 }
+
+/* Sidebar session delete & clear controls */
+.history-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+}
+
+.history-row:hover {
+  background-color: var(--color-tint-hover);
+}
+
+.history-row.active {
+  background-color: var(--color-tint-hover);
+  border-color: var(--color-blue);
+}
+
+.history-row .history-item {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+}
+
+.history-row .history-item:hover,
+.history-row .history-item.active {
+  background: transparent;
+  border-color: transparent;
+}
+
+.history-delete-btn {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  margin-right: 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.history-delete-btn:hover {
+  background-color: var(--color-border);
+  color: var(--color-text);
+}
+
+.sidebar-footer {
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-border);
+}
+
+.clear-history-btn {
+  width: 100%;
+}
