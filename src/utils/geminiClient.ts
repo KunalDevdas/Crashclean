@@ -1,4 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
 import { ActionOptionId, AnalysisSection, ScanSummary } from '../types/devmate';
 
 const MAX_PROMPT_CHARS = 18000;
@@ -73,6 +72,7 @@ export async function analyzeWithGemini(
   }
 
   try {
+    const { GoogleGenAI } = await import('@google/genai');
     const ai = new GoogleGenAI({ apiKey });
     const context = buildFileContext(scan, targetPath);
     const targetNote = targetPath?.trim()
