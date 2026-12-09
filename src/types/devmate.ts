@@ -44,6 +44,7 @@ export interface AnalysisResult {
   sections: AnalysisSection[];
   generatedAt: string;
   mode: 'local' | 'gemini';
+  notice?: string;
 }
 
 export interface SessionItem {

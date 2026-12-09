@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { ActionOptionId, ScanSummary, SessionItem } from './types/devmate';
 import { parsePastedInput, parseUploadedFiles } from './utils/fileParser';
-import { ACTION_OPTIONS, runLocalAnalysis } from './utils/analyzers';
+import { ACTION_OPTIONS, runAnalysis } from './utils/analyzers';
 import { answerFollowUpQuestion, ChatMessage } from './utils/chatAssistant';
 
 export function App() {
@@ -14,6 +14,7 @@ export function App() {
   const [isDragging, setIsDragging] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -56,36 +57,41 @@ export function App() {
     }
   }
 
-  function handleSelectOption(optionId: ActionOptionId) {
+  async function handleSelectOption(optionId: ActionOptionId) {
     const scan = displayedScan;
-    if (!scan) return;
+    if (!scan || isAnalyzing) return;
 
-    const result = runLocalAnalysis(optionId, scan);
-    const id = activeSession ? activeSession.id : `session-${Date.now()}`;
-    const title =
-      scan.files[0]?.name
-        ? `${scan.files[0].name}${scan.totalFiles > 1 ? ` +${scan.totalFiles - 1}` : ''}`
-        : 'Pasted Snippet';
-
-    const newSession: SessionItem = {
-      id,
-      title,
-      createdAt: result.generatedAt,
-      scan,
-      selectedAction: optionId,
-      result,
-    };
-
-    setSessions((prev) => {
-      const exists = prev.some((s) => s.id === id);
-      if (exists) {
-        return prev.map((s) => (s.id === id ? newSession : s));
-      }
-      return [newSession, ...prev];
-    });
-    setActiveSessionId(id);
+    setIsAnalyzing(true);
     setSelectedAction(optionId);
-    setChatMessages([]);
+    try {
+      const result = await runAnalysis(optionId, scan);
+      const id = activeSession ? activeSession.id : `session-${Date.now()}`;
+      const title =
+        scan.files[0]?.name
+          ? `${scan.files[0].name}${scan.totalFiles > 1 ? ` +${scan.totalFiles - 1}` : ''}`
+          : 'Pasted Snippet';
+
+      const newSession: SessionItem = {
+        id,
+        title,
+        createdAt: result.generatedAt,
+        scan,
+        selectedAction: optionId,
+        result,
+      };
+
+      setSessions((prev) => {
+        const exists = prev.some((s) => s.id === id);
+        if (exists) {
+          return prev.map((s) => (s.id === id ? newSession : s));
+        }
+        return [newSession, ...prev];
+      });
+      setActiveSessionId(id);
+      setChatMessages([]);
+    } finally {
+      setIsAnalyzing(false);
+    }
   }
 
   function handleSendChat(e: React.FormEvent) {
@@ -250,7 +256,8 @@ export function App() {
                         key={opt.id}
                         type="button"
                         className={`option-card ${displayedAction === opt.id ? 'selected' : ''}`}
-                        onClick={() => handleSelectOption(opt.id)}
+                        onClick={() => void handleSelectOption(opt.id)}
+                        disabled={isAnalyzing}
                       >
                         <span className="option-number">{opt.number}</span>
                         <span className="option-title">{opt.title}</span>
@@ -262,13 +269,29 @@ export function App() {
               </>
             )}
 
-            {displayedResult && (
+            {isAnalyzing && (
+              <div className="chat-bubble assistant-bubble" role="status">
+                Analyzing uploaded context...
+              </div>
+            )}
+
+            {displayedResult && !isAnalyzing && (
               <>
                 <section className="result-card chat-bubble assistant-bubble" aria-label="Analysis output">
                   <div className="result-header">
                     <h2 className="result-title">{displayedResult.actionTitle}</h2>
-                    <span className="pill">{displayedResult.generatedAt}</span>
+                    <div className="scan-pills">
+                      <span className="pill">
+                        {displayedResult.mode === 'gemini' ? 'Gemini AI' : 'Local Mode'}
+                      </span>
+                      <span className="pill">{displayedResult.generatedAt}</span>
+                    </div>
                   </div>
+                  {displayedResult.notice && (
+                    <p className="history-meta" role="note" style={{ margin: 0 }}>
+                      {displayedResult.notice}
+                    </p>
+                  )}
                   <p className="result-summary">{displayedResult.summary}</p>
                   {displayedResult.sections.map((sec) => (
                     <div key={sec.heading} className="result-section">

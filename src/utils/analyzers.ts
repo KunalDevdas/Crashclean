@@ -6,6 +6,7 @@ import {
   ParsedFile,
   ScanSummary,
 } from '../types/devmate';
+import { analyzeWithGemini } from './geminiClient';
 
 export const ACTION_OPTIONS: ActionOption[] = [
   {
@@ -33,6 +34,35 @@ export const ACTION_OPTIONS: ActionOption[] = [
     subtitle: 'Turn commits, PRs, or changelogs into standup, manager, and release updates.',
   },
 ];
+
+export async function runAnalysis(
+  actionId: ActionOptionId,
+  scan: ScanSummary
+): Promise<AnalysisResult> {
+  const option = ACTION_OPTIONS.find((o) => o.id === actionId)!;
+  const generatedAt = new Date().toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  const geminiResult = await analyzeWithGemini(actionId, scan);
+  if (geminiResult.ok) {
+    return {
+      actionId,
+      actionTitle: option.title,
+      summary: geminiResult.summary,
+      sections: geminiResult.sections,
+      generatedAt,
+      mode: 'gemini',
+    };
+  }
+
+  const localResult = runLocalAnalysis(actionId, scan);
+  return {
+    ...localResult,
+    notice: geminiResult.notice,
+  };
+}
 
 export function runLocalAnalysis(
   actionId: ActionOptionId,

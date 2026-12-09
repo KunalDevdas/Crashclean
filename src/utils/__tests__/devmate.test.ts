@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { detectFileKind, parsePastedInput } from '../fileParser';
-import { runLocalAnalysis } from '../analyzers';
+import { runAnalysis, runLocalAnalysis } from '../analyzers';
+import { analyzeWithGemini } from '../geminiClient';
+import { answerFollowUpQuestion } from '../chatAssistant';
 
 describe('DevMate fileParser', () => {
   it('detects log stack traces accurately', () => {
@@ -44,5 +46,36 @@ describe('DevMate 4 analyzers', () => {
     const result = runLocalAnalysis('release-summarizer', scan);
     expect(result.sections[0].heading).toBe('Daily Standup Update');
     expect(result.sections[2].body).toContain('add dark mode');
+  });
+});
+
+describe('DevMate Gemini integration & follow-up chat', () => {
+  it('handles missing API key gracefully in analyzeWithGemini', async () => {
+    const scan = parsePastedInput('Error: missing env var');
+    const res = await analyzeWithGemini('log-explainer', scan, '');
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.notice).toContain('Local Mode');
+    }
+  });
+
+  it('falls back cleanly to local analysis in runAnalysis when no key is set', async () => {
+    const scan = parsePastedInput('TypeError: Cannot read properties of null\n    at fn (src/app.ts:10:2)');
+    const res = await runAnalysis('log-explainer', scan);
+    expect(res.mode).toBe('local');
+    expect(res.notice).toBeDefined();
+    expect(res.sections[0].body).toContain('src/app.ts');
+  });
+
+  it('answers basic questions locally and provides Gemini handoff for deep questions', () => {
+    const scan = parsePastedInput('feat: initial release', 'CHANGELOG.md');
+    const analysis = runLocalAnalysis('release-summarizer', scan);
+
+    const basic = answerFollowUpQuestion('which file was scanned?', scan, analysis);
+    expect(basic.text).toContain('CHANGELOG.md');
+    expect(basic.handoffUrl).toBeUndefined();
+
+    const deep = answerFollowUpQuestion('How should we refactor our microservices?', scan, analysis);
+    expect(deep.handoffUrl).toContain('https://gemini.google.com/app?q=');
   });
 });
