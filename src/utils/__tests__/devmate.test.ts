@@ -3,6 +3,34 @@ import { detectFileKind, parsePastedInput } from '../fileParser';
 import { runAnalysis, runLocalAnalysis } from '../analyzers';
 import { analyzeWithGemini } from '../geminiClient';
 import { answerFollowUpQuestion } from '../chatAssistant';
+import { applyTheme, getInitialTheme, toggleThemeMode } from '../theme';
+import {
+  continueAsGuest,
+  loadUserSessions,
+  saveUserSessions,
+  signInUser,
+  signOutUser,
+  signUpUser,
+} from '../auth';
+import { ScanSummary } from '../../types/devmate';
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (k: string) => map.get(k) ?? null,
+    key: (i: number) => Array.from(map.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+  };
+}
 
 describe('DevMate fileParser', () => {
   it('detects log stack traces accurately', () => {
@@ -77,5 +105,92 @@ describe('DevMate Gemini integration & follow-up chat', () => {
 
     const deep = answerFollowUpQuestion('How should we refactor our microservices?', scan, analysis);
     expect(deep.handoffUrl).toContain('https://gemini.google.com/app?q=');
+  });
+});
+
+describe('DevMate Option 1 folder explanation, Theme, and Auth', () => {
+  it('explains how a specific folder works in plain English in Option 1', () => {
+    const scan: ScanSummary = {
+      totalFiles: 2,
+      skippedFiles: 0,
+      totalLines: 12,
+      totalBytes: 256,
+      detectedKinds: ['code'],
+      files: [
+        {
+          name: 'parser.ts',
+          path: 'src/utils/parser.ts',
+          size: 128,
+          content: "import { helper } from './helper';\nexport function parseData() { return helper(); }",
+          language: 'TypeScript',
+          lineCount: 2,
+          kind: 'code',
+        },
+        {
+          name: 'index.ts',
+          path: 'src/index.ts',
+          size: 128,
+          content: 'export const appReady = true;',
+          language: 'TypeScript',
+          lineCount: 1,
+          kind: 'code',
+        },
+      ],
+    };
+
+    const res = runLocalAnalysis('log-explainer', scan, 'src/utils');
+    expect(res.summary).toContain('src/utils');
+    expect(res.sections[0].body).toContain('src/utils/parser.ts');
+    expect(res.sections[0].body).toContain('parseData');
+    expect(res.sections[0].body).not.toContain('src/index.ts');
+  });
+
+  it('persists Dark and Light theme mode in storage', () => {
+    const storage = createMemoryStorage();
+    expect(getInitialTheme(storage)).toBe('light');
+
+    const dark = applyTheme('dark', storage);
+    expect(dark).toBe('dark');
+    expect(getInitialTheme(storage)).toBe('dark');
+
+    const backToLight = toggleThemeMode('dark', storage);
+    expect(backToLight).toBe('light');
+    expect(getInitialTheme(storage)).toBe('light');
+  });
+
+  it('supports Sign Up, Sign In, Guest mode, and user-scoped session history', async () => {
+    const storage = createMemoryStorage();
+    const guest = continueAsGuest(storage);
+    expect(guest.isGuest).toBe(true);
+
+    const signup = await signUpUser('dev@example.com', 'secret123', 'Dev User', storage);
+    expect(signup.ok).toBe(true);
+    if (!signup.ok) return;
+
+    saveUserSessions(
+      signup.user.id,
+      [
+        {
+          id: 's1',
+          title: 'auth.log',
+          createdAt: '12:00',
+          scan: parsePastedInput('Error: token expired'),
+          selectedAction: 'log-explainer',
+          result: null,
+        },
+      ],
+      storage
+    );
+
+    signOutUser(storage);
+    expect(loadUserSessions('guest', storage)).toHaveLength(0);
+
+    const signin = await signInUser('dev@example.com', 'secret123', storage);
+    expect(signin.ok).toBe(true);
+    if (signin.ok) {
+      const restored = loadUserSessions(signin.user.id, storage);
+      expect(restored).toHaveLength(1);
+      expect(restored[0].title).toBe('auth.log');
+    }
   });
 });

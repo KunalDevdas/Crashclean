@@ -1,23 +1,54 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActionOptionId, ScanSummary, SessionItem } from './types/devmate';
 import { parsePastedInput, parseUploadedFiles } from './utils/fileParser';
 import { ACTION_OPTIONS, runAnalysis } from './utils/analyzers';
 import { answerFollowUpQuestion, ChatMessage } from './utils/chatAssistant';
+import { applyTheme, getInitialTheme, ThemeMode, toggleThemeMode } from './utils/theme';
+import {
+  AuthUser,
+  continueAsGuest,
+  getCurrentUser,
+  loadUserSessions,
+  saveUserSessions,
+  signInUser,
+  signOutUser,
+  signUpUser,
+} from './utils/auth';
 
 export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
+  const [user, setUser] = useState<AuthUser>(() => getCurrentUser() ?? continueAsGuest());
+  const [sessions, setSessions] = useState<SessionItem[]>(() =>
+    loadUserSessions((getCurrentUser() ?? continueAsGuest()).id)
+  );
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [currentScan, setCurrentScan] = useState<ScanSummary | null>(null);
   const [selectedAction, setSelectedAction] = useState<ActionOptionId | null>(null);
+  const [targetPath, setTargetPath] = useState('');
   const [pasteText, setPasteText] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
 
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authName, setAuthName] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    saveUserSessions(user.id, sessions);
+  }, [user.id, sessions]);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
   const displayedScan = activeSession ? activeSession.scan : currentScan;
@@ -28,6 +59,7 @@ export function App() {
     setActiveSessionId(null);
     setCurrentScan(null);
     setSelectedAction(null);
+    setTargetPath('');
     setPasteText('');
     setChatMessages([]);
     setChatInput('');
@@ -64,7 +96,7 @@ export function App() {
     setIsAnalyzing(true);
     setSelectedAction(optionId);
     try {
-      const result = await runAnalysis(optionId, scan);
+      const result = await runAnalysis(optionId, scan, targetPath);
       const id = activeSession ? activeSession.id : `session-${Date.now()}`;
       const title =
         scan.files[0]?.name
@@ -92,6 +124,49 @@ export function App() {
     } finally {
       setIsAnalyzing(false);
     }
+  }
+
+  function handleToggleTheme() {
+    setTheme((prev) => toggleThemeMode(prev));
+  }
+
+  async function handleAuthSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    const res =
+      authMode === 'signup'
+        ? await signUpUser(authEmail, authPassword, authName)
+        : await signInUser(authEmail, authPassword);
+
+    if (!res.ok) {
+      setAuthError(res.error);
+      return;
+    }
+
+    setUser(res.user);
+    setSessions(loadUserSessions(res.user.id));
+    setActiveSessionId(null);
+    setAuthModalOpen(false);
+    setAuthEmail('');
+    setAuthPassword('');
+    setAuthName('');
+  }
+
+  function handleContinueGuest() {
+    const guest = continueAsGuest();
+    setUser(guest);
+    setSessions(loadUserSessions(guest.id));
+    setActiveSessionId(null);
+    setAuthModalOpen(false);
+    setAuthError(null);
+  }
+
+  function handleSignOut() {
+    signOutUser();
+    const guest = continueAsGuest();
+    setUser(guest);
+    setSessions(loadUserSessions(guest.id));
+    setActiveSessionId(null);
   }
 
   function handleSendChat(e: React.FormEvent) {
@@ -147,17 +222,50 @@ export function App() {
 
       <div className="main-area">
         <header className="topbar">
-          <button
-            type="button"
-            className="sidebar-toggle"
-            onClick={() => setSidebarOpen((prev) => !prev)}
-            aria-expanded={sidebarOpen}
-            aria-label="Toggle session history sidebar"
-          >
-            {sidebarOpen ? 'Hide History' : 'Show History'}
-          </button>
-          <div className="brand">
-            <span>DevMate</span>
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="sidebar-toggle"
+              onClick={() => setSidebarOpen((prev) => !prev)}
+              aria-expanded={sidebarOpen}
+              aria-label="Toggle session history sidebar"
+            >
+              {sidebarOpen ? 'Hide History' : 'Show History'}
+            </button>
+            <div className="brand">
+              <span>DevMate</span>
+            </div>
+          </div>
+          <div className="topbar-right">
+            <button
+              type="button"
+              className="sidebar-toggle"
+              onClick={handleToggleTheme}
+              aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
+            >
+              {theme === 'light' ? 'Dark Mode' : 'Light Mode'}
+            </button>
+            {user.isGuest ? (
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => {
+                  setAuthError(null);
+                  setAuthModalOpen(true);
+                }}
+              >
+                Sign In / Sign Up
+              </button>
+            ) : (
+              <>
+                <span className="pill" aria-label="Signed in user">
+                  {user.name}
+                </span>
+                <button type="button" className="sidebar-toggle" onClick={handleSignOut}>
+                  Sign Out
+                </button>
+              </>
+            )}
           </div>
         </header>
 
@@ -250,6 +358,16 @@ export function App() {
 
                 <div className="chat-bubble assistant-bubble" aria-label="Choose an analysis option">
                   <p className="chat-prompt">Choose what you want me to do with these files:</p>
+                  <div className="target-filter-row">
+                    <input
+                      type="text"
+                      className="target-filter-input"
+                      placeholder="Optional: folder or file path to explain (e.g. src/utils or api/)"
+                      value={targetPath}
+                      onChange={(e) => setTargetPath(e.target.value)}
+                      aria-label="Target folder or file path for Option 1"
+                    />
+                  </div>
                   <div className="options-grid">
                     {ACTION_OPTIONS.map((opt) => (
                       <button
@@ -343,6 +461,87 @@ export function App() {
           </div>
         </main>
       </div>
+
+      {authModalOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Account authentication">
+          <div className="modal-card">
+            <div className="modal-header">
+              <h2>{authMode === 'signin' ? 'Sign In to DevMate' : 'Create DevMate Account'}</h2>
+              <button
+                type="button"
+                className="sidebar-toggle"
+                onClick={() => setAuthModalOpen(false)}
+                aria-label="Close authentication modal"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="modal-tabs">
+              <button
+                type="button"
+                className={authMode === 'signin' ? 'btn-primary' : 'sidebar-toggle'}
+                onClick={() => {
+                  setAuthMode('signin');
+                  setAuthError(null);
+                }}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                className={authMode === 'signup' ? 'btn-primary' : 'sidebar-toggle'}
+                onClick={() => {
+                  setAuthMode('signup');
+                  setAuthError(null);
+                }}
+              >
+                Sign Up
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleAuthSubmit(e)} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {authMode === 'signup' && (
+                <input
+                  type="text"
+                  className="modal-input"
+                  placeholder="Display name"
+                  value={authName}
+                  onChange={(e) => setAuthName(e.target.value)}
+                  aria-label="Display name"
+                />
+              )}
+              <input
+                type="email"
+                className="modal-input"
+                placeholder="Email address"
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                required
+                aria-label="Email address"
+              />
+              <input
+                type="password"
+                className="modal-input"
+                placeholder="Password (min 6 characters)"
+                value={authPassword}
+                onChange={(e) => setAuthPassword(e.target.value)}
+                required
+                minLength={6}
+                aria-label="Password"
+              />
+              {authError && <p className="auth-error" role="alert">{authError}</p>}
+              <button type="submit" className="btn-primary">
+                {authMode === 'signin' ? 'Sign In' : 'Create Account'}
+              </button>
+            </form>
+
+            <button type="button" className="sidebar-toggle" onClick={handleContinueGuest}>
+              Continue as Guest
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

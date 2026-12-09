@@ -1,4 +1,5 @@
 import { AnalysisResult, ScanSummary } from '../types/devmate';
+import { explainFolderOrFiles } from './analyzers';
 
 export interface ChatMessage {
   id: string;
@@ -50,6 +51,19 @@ export function answerFollowUpQuestion(
       id,
       role: 'assistant',
       text: checkSection ? `${checkSection.heading}: ${checkSection.body}` : result.summary,
+    };
+  }
+
+  // Folder or file explanation follow-up (e.g., "how does src/utils work?" or "explain api/")
+  const folderMatch = question.match(
+    /(?:how\s+does|explain|what\s+does|walkthrough)\s+([a-zA-Z0-9_./-]+)/i
+  );
+  if (folderMatch && folderMatch[1]) {
+    const walkthrough = explainFolderOrFiles(scan.files, folderMatch[1]);
+    return {
+      id,
+      role: 'assistant',
+      text: `${walkthrough.heading}\n${walkthrough.body}`,
     };
   }
 

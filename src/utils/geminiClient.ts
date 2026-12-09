@@ -11,11 +11,17 @@ export function getGeminiApiKey(): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-export function buildFileContext(scan: ScanSummary): string {
+export function buildFileContext(scan: ScanSummary, targetPath?: string): string {
+  const normalized = targetPath?.trim().replace(/\\/g, '/').toLowerCase();
+  const matching = normalized
+    ? scan.files.filter((f) => f.path.replace(/\\/g, '/').toLowerCase().includes(normalized))
+    : scan.files;
+  const filesToUse = matching.length > 0 ? matching : scan.files;
+
   const chunks: string[] = [];
   let total = 0;
 
-  for (const file of scan.files) {
+  for (const file of filesToUse) {
     const header = `--- FILE: ${file.path} (${file.language}, ${file.lineCount} lines) ---\n`;
     const remaining = MAX_PROMPT_CHARS - total - header.length;
     if (remaining <= 0) break;
@@ -29,7 +35,7 @@ export function buildFileContext(scan: ScanSummary): string {
 
 const ACTION_PROMPTS: Record<ActionOptionId, string> = {
   'log-explainer':
-    'You are DevMate. Parse the uploaded logs/stack traces, pinpoint the likely file and line number, explain the root cause in plain English, and provide a safe first check (such as checking an env var or input shape).',
+    'You are DevMate. Explain both: (1) if logs/stack traces are present, pinpoint the likely file:line, plain-English root cause, and a safe first check; (2) explain how the uploaded code or target folder works in plain English (purpose, data flow, key functions, and how files interact).',
   'test-catcher':
     'You are DevMate. Inspect the uploaded code/diffs and generate realistic, runnable test cases (Vitest/Jest or pytest) covering empty lists, time zones, null/None/undefined values, and malformed/bad formats.',
   'branch-helper':
@@ -41,7 +47,8 @@ const ACTION_PROMPTS: Record<ActionOptionId, string> = {
 export async function analyzeWithGemini(
   actionId: ActionOptionId,
   scan: ScanSummary,
-  apiKeyOverride?: string
+  apiKeyOverride?: string,
+  targetPath?: string
 ): Promise<{
   ok: true;
   summary: string;
@@ -67,8 +74,11 @@ export async function analyzeWithGemini(
 
   try {
     const ai = new GoogleGenAI({ apiKey });
-    const context = buildFileContext(scan);
-    const prompt = `${ACTION_PROMPTS[actionId]}
+    const context = buildFileContext(scan, targetPath);
+    const targetNote = targetPath?.trim()
+      ? `\nFocus specifically on explaining how "${targetPath.trim()}" works in plain English.`
+      : '';
+    const prompt = `${ACTION_PROMPTS[actionId]}${targetNote}
 
 Respond strictly with valid JSON matching this schema:
 {

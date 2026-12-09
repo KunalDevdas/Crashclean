@@ -12,8 +12,8 @@ export const ACTION_OPTIONS: ActionOption[] = [
   {
     id: 'log-explainer',
     number: 1,
-    title: 'Plain-English Log & Crash Explainer',
-    subtitle: 'Pinpoint file & line number, explain root cause, and get a safe first check.',
+    title: 'Plain-English Code, Folder & Crash Explainer',
+    subtitle: 'Explain how code or any specific folder works, plus pinpoint log/crash file:line & root cause.',
   },
   {
     id: 'test-catcher',
@@ -37,7 +37,8 @@ export const ACTION_OPTIONS: ActionOption[] = [
 
 export async function runAnalysis(
   actionId: ActionOptionId,
-  scan: ScanSummary
+  scan: ScanSummary,
+  targetPath?: string
 ): Promise<AnalysisResult> {
   const option = ACTION_OPTIONS.find((o) => o.id === actionId)!;
   const generatedAt = new Date().toLocaleTimeString([], {
@@ -45,7 +46,7 @@ export async function runAnalysis(
     minute: '2-digit',
   });
 
-  const geminiResult = await analyzeWithGemini(actionId, scan);
+  const geminiResult = await analyzeWithGemini(actionId, scan, undefined, targetPath);
   if (geminiResult.ok) {
     return {
       actionId,
@@ -57,7 +58,7 @@ export async function runAnalysis(
     };
   }
 
-  const localResult = runLocalAnalysis(actionId, scan);
+  const localResult = runLocalAnalysis(actionId, scan, targetPath);
   return {
     ...localResult,
     notice: geminiResult.notice,
@@ -66,7 +67,8 @@ export async function runAnalysis(
 
 export function runLocalAnalysis(
   actionId: ActionOptionId,
-  scan: ScanSummary
+  scan: ScanSummary,
+  targetPath?: string
 ): AnalysisResult {
   const option = ACTION_OPTIONS.find((o) => o.id === actionId)!;
   const generatedAt = new Date().toLocaleTimeString([], {
@@ -79,7 +81,7 @@ export function runLocalAnalysis(
       return {
         actionId,
         actionTitle: option.title,
-        ...analyzeLogs(scan.files),
+        ...analyzeCodeAndLogs(scan.files, targetPath),
         generatedAt,
         mode: 'local',
       };
@@ -110,14 +112,80 @@ export function runLocalAnalysis(
   }
 }
 
-function analyzeLogs(files: ParsedFile[]): {
+function extractSymbols(content: string): string[] {
+  const matches = Array.from(
+    content.matchAll(
+      /(?:export\s+)?(?:async\s+)?function\s+([a-zA-Z0-9_]+)|(?:export\s+)?(?:const|class)\s+([a-zA-Z0-9_]+)\s*=|def\s+([a-zA-Z0-9_]+)\s*\(/g
+    )
+  );
+  return Array.from(
+    new Set(matches.map((m) => m[1] || m[2] || m[3]).filter((s) => s && !s.startsWith('_')))
+  );
+}
+
+function extractImports(content: string): string[] {
+  const matches = Array.from(
+    content.matchAll(/(?:import\s+.*?\s+from\s+['"]([^'"]+)['"]|from\s+([a-zA-Z0-9_.]+)\s+import)/g)
+  );
+  return Array.from(new Set(matches.map((m) => m[1] || m[2]).filter(Boolean)));
+}
+
+export function explainFolderOrFiles(files: ParsedFile[], targetPath?: string): AnalysisSection {
+  const normalizedTarget = targetPath?.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const scoped = normalizedTarget
+    ? files.filter((f) =>
+        f.path.replace(/\\/g, '/').toLowerCase().includes(normalizedTarget.toLowerCase())
+      )
+    : files;
+
+  if (normalizedTarget && scoped.length === 0) {
+    return {
+      heading: `Folder Walkthrough: ${normalizedTarget}`,
+      body: `No uploaded files matched "${normalizedTarget}". Available paths: ${files
+        .slice(0, 6)
+        .map((f) => f.path)
+        .join(', ')}.`,
+    };
+  }
+
+  const targetFiles = scoped.length > 0 ? scoped : files;
+  const languages = Array.from(new Set(targetFiles.map((f) => f.language)));
+  const fileSummaries = targetFiles.slice(0, 8).map((f) => {
+    const symbols = extractSymbols(f.content).slice(0, 5);
+    const imports = extractImports(f.content).slice(0, 4);
+    const roleHint =
+      symbols.length > 0
+        ? `exports/defines ${symbols.join(', ')}`
+        : f.kind === 'log'
+          ? 'contains runtime logs or stack traces'
+          : f.kind === 'config'
+            ? 'holds project configuration'
+            : `contains ${f.lineCount} lines of ${f.language}`;
+    const linkHint = imports.length > 0 ? ` (connects to: ${imports.join(', ')})` : '';
+    return `• ${f.path} — ${roleHint}${linkHint}.`;
+  });
+
+  const scopeLabel = normalizedTarget ? `Folder "${normalizedTarget}"` : 'Uploaded Codebase';
+  return {
+    heading: `Plain-English Code & Folder Walkthrough (${scopeLabel})`,
+    body: [
+      `Inspected ${targetFiles.length} file(s) written in ${languages.join(', ')}.`,
+      `Purpose & Data Flow:`,
+      ...fileSummaries,
+    ].join('\n'),
+  };
+}
+
+function analyzeCodeAndLogs(
+  files: ParsedFile[],
+  targetPath?: string
+): {
   summary: string;
   sections: AnalysisSection[];
 } {
   const combined = files.map((f) => `--- ${f.path} ---\n${f.content}`).join('\n');
   const lines = combined.split(/\r?\n/);
 
-  // Look for common error patterns
   const errorLine =
     lines.find((l) =>
       /(TypeError|ReferenceError|SyntaxError|KeyError|ValueError|AttributeError|NullPointerException|Unhandled|FATAL|ERROR)/i.test(
@@ -125,10 +193,21 @@ function analyzeLogs(files: ParsedFile[]): {
       )
     ) || lines.find((l) => /error|exception|failed/i.test(l));
 
-  // Look for stack frame with file + line number
   const jsFrame = combined.match(/at\s+(?:[\w.<>]+\s+)?\(?([^\s():]+):(\d+):(\d+)\)?/);
   const pyFrame = combined.match(/File\s+"([^"]+)",\s+line\s+(\d+)/);
   const genericFrame = combined.match(/([\w./-]+\.(?:ts|tsx|js|jsx|py|go|java|rb)):(\d+)/);
+
+  const hasCrashSignals = Boolean(errorLine || jsFrame || pyFrame);
+  const walkthrough = explainFolderOrFiles(files, targetPath);
+
+  if (!hasCrashSignals) {
+    return {
+      summary: targetPath?.trim()
+        ? `Explained how "${targetPath.trim()}" works in plain English across ${files.length} uploaded file(s).`
+        : `Explained how ${files.length} uploaded file(s) work in plain English.`,
+      sections: [walkthrough],
+    };
+  }
 
   let location = 'Not explicitly found in the uploaded snippet';
   if (jsFrame) {
@@ -169,7 +248,7 @@ function analyzeLogs(files: ParsedFile[]): {
   return {
     summary: errorLine
       ? `Detected error: ${errorLine.trim().slice(0, 140)}`
-      : `Scanned ${files.length} file(s) for stack traces and error signals.`,
+      : `Scanned ${files.length} file(s) for code structure and error signals.`,
     sections: [
       {
         heading: 'Likely File & Line Number',
@@ -183,6 +262,7 @@ function analyzeLogs(files: ParsedFile[]): {
         heading: 'Safe First Check',
         body: safeCheck,
       },
+      walkthrough,
     ],
   };
 }
