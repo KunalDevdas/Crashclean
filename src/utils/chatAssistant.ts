@@ -1,5 +1,7 @@
 import { AnalysisResult, ScanSummary } from '../types/devmate';
 import { explainFolderOrFiles } from './analyzers';
+import { askGeminiFollowUp } from './geminiClient';
+import { redactSecrets } from './sanitizer';
 
 export interface ChatMessage {
   id: string;
@@ -9,6 +11,11 @@ export interface ChatMessage {
   handoffLabel?: string;
 }
 
+const MAX_HANDOFF_URL_CHARS = 1800;
+
+/**
+ * Answers basic developer questions locally or builds a redacted Gemini handoff link for deeper queries.
+ */
 export function answerFollowUpQuestion(
   question: string,
   scan: ScanSummary,
@@ -17,7 +24,6 @@ export function answerFollowUpQuestion(
   const q = question.trim().toLowerCase();
   const id = `msg-${Date.now()}`;
 
-  // Basic local answers grounded in the scanned files & analysis result
   if (/(which|what)\s+file|file\s*name|files\s+scanned/.test(q)) {
     const names = scan.files.map((f) => f.path).slice(0, 8).join(', ');
     return {
@@ -54,7 +60,6 @@ export function answerFollowUpQuestion(
     };
   }
 
-  // Folder or file explanation follow-up (e.g., "how does src/utils work?" or "explain api/")
   const folderMatch = question.match(
     /(?:how\s+does|explain|what\s+does|walkthrough)\s+([a-zA-Z0-9_./-]+)/i
   );
@@ -67,26 +72,48 @@ export function answerFollowUpQuestion(
     };
   }
 
-  // Complex / high-level question -> direct AI handoff with pre-filled prompt (no copy-paste)
+  // Build secret-redacted, URL-length-bounded handoff prompt
   const contextSnippet = scan.files
     .slice(0, 2)
-    .map((f) => `File: ${f.path}\n${f.content.slice(0, 600)}`)
+    .map((f) => `File: ${f.path}\n${redactSecrets(f.content).slice(0, 400)}`)
     .join('\n\n');
 
   const fullPrompt = [
     `Context from DevMate (${result.actionTitle}):`,
     `Summary: ${result.summary}`,
     contextSnippet,
-    `Question: ${question.trim()}`,
+    `Question: ${redactSecrets(question.trim())}`,
   ].join('\n\n');
 
-  const encoded = encodeURIComponent(fullPrompt);
+  const encoded = encodeURIComponent(fullPrompt).slice(0, MAX_HANDOFF_URL_CHARS);
 
   return {
     id,
     role: 'assistant',
-    text: 'This is a deeper question. Click below to continue directly in Gemini with your full context & question pre-loaded (no copy-paste needed):',
+    text: 'This is a deeper question. Click below to continue directly in Gemini with your context & question pre-loaded:',
     handoffUrl: `https://gemini.google.com/app?q=${encoded}`,
     handoffLabel: 'Continue in Gemini →',
   };
+}
+
+/**
+ * Tries Gemini API first for deep follow-up questions if configured, falling back to answerFollowUpQuestion.
+ */
+export async function answerFollowUpAsync(
+  question: string,
+  scan: ScanSummary,
+  result: AnalysisResult
+): Promise<ChatMessage> {
+  const local = answerFollowUpQuestion(question, scan, result);
+  if (!local.handoffUrl) return local;
+
+  const aiReply = await askGeminiFollowUp(question, scan, result);
+  if (aiReply) {
+    return {
+      id: `msg-${Date.now()}`,
+      role: 'assistant',
+      text: aiReply,
+    };
+  }
+  return local;
 }

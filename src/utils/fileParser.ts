@@ -1,4 +1,5 @@
 import { ParsedFile, ScanSummary } from '../types/devmate';
+import { isSensitiveFilename, redactSecrets, sanitizeRelativePath } from './sanitizer';
 
 const MAX_FILE_SIZE_BYTES = 512 * 1024; // 512 KB per text file
 const MAX_FILES = 60;
@@ -17,7 +18,7 @@ const IGNORED_DIRS = [
 const TEXT_EXTENSIONS = new Set([
   'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs',
   'py', 'go', 'rs', 'java', 'kt', 'rb', 'php', 'cs', 'cpp', 'c', 'h',
-  'log', 'txt', 'md', 'json', 'yaml', 'yml', 'toml', 'ini', 'env',
+  'log', 'txt', 'md', 'json', 'yaml', 'yml', 'toml', 'ini',
   'diff', 'patch', 'sh', 'bash', 'ps1', 'sql', 'html', 'css', 'scss',
 ]);
 
@@ -28,7 +29,7 @@ function getExtension(filename: string): string {
 
 function shouldIgnorePath(path: string): boolean {
   const normalized = path.replace(/\\/g, '/').toLowerCase();
-  return IGNORED_DIRS.some((dir) => normalized.includes(dir));
+  return IGNORED_DIRS.some((dir) => normalized.includes(dir)) || isSensitiveFilename(normalized);
 }
 
 function isLikelyTextFile(file: File): boolean {
@@ -45,6 +46,9 @@ function isLikelyTextFile(file: File): boolean {
   );
 }
 
+/**
+ * Classifies a file into a developer artifact category based on filename and content patterns.
+ */
 export function detectFileKind(
   name: string,
   content: string
@@ -77,8 +81,7 @@ export function detectFileKind(
     lower.endsWith('.json') ||
     lower.endsWith('.yaml') ||
     lower.endsWith('.yml') ||
-    lower.endsWith('.toml') ||
-    lower.endsWith('.env')
+    lower.endsWith('.toml')
   ) {
     return 'config';
   }
@@ -88,6 +91,9 @@ export function detectFileKind(
   return 'code';
 }
 
+/**
+ * Maps a filename extension to a human-readable language label.
+ */
 export function detectLanguage(name: string): string {
   const ext = getExtension(name);
   const map: Record<string, string> = {
@@ -112,44 +118,60 @@ export function detectLanguage(name: string): string {
   return map[ext] || (ext ? ext.toUpperCase() : 'Text');
 }
 
+/**
+ * Parses uploaded files or folder selections concurrently, skipping binaries, ignored folders, and secret files.
+ */
 export async function parseUploadedFiles(fileList: FileList | File[]): Promise<ScanSummary> {
   const files = Array.from(fileList);
-  const parsed: ParsedFile[] = [];
+  const eligible: Array<{ file: File; safePath: string }> = [];
   let skippedFiles = 0;
 
   for (const file of files) {
-    const relPath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+    const rawRelPath =
+      (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+    const safePath = sanitizeRelativePath(rawRelPath) || file.name;
 
-    if (shouldIgnorePath(relPath) || parsed.length >= MAX_FILES) {
+    if (
+      shouldIgnorePath(safePath) ||
+      eligible.length >= MAX_FILES ||
+      file.size > MAX_FILE_SIZE_BYTES ||
+      !isLikelyTextFile(file)
+    ) {
       skippedFiles++;
       continue;
     }
 
-    if (file.size > MAX_FILE_SIZE_BYTES || !isLikelyTextFile(file)) {
-      skippedFiles++;
-      continue;
-    }
-
-    const content = await file.text();
-    const lineCount = content.length === 0 ? 0 : content.split(/\r?\n/).length;
-
-    parsed.push({
-      name: file.name,
-      path: relPath,
-      size: file.size,
-      content,
-      language: detectLanguage(file.name),
-      lineCount,
-      kind: detectFileKind(file.name, content),
-    });
+    eligible.push({ file, safePath });
   }
+
+  const parsed: ParsedFile[] = await Promise.all(
+    eligible.map(async ({ file, safePath }) => {
+      const rawContent = await file.text();
+      const content = redactSecrets(rawContent);
+      const lineCount = content.length === 0 ? 0 : content.split(/\r?\n/).length;
+
+      return {
+        name: file.name,
+        path: safePath,
+        size: file.size,
+        content,
+        language: detectLanguage(file.name),
+        lineCount,
+        kind: detectFileKind(file.name, content),
+      };
+    })
+  );
 
   return buildScanSummary(parsed, skippedFiles);
 }
 
+/**
+ * Parses pasted text/logs/diffs into a sanitized single-file ScanSummary.
+ */
 export function parsePastedInput(rawText: string, label = 'pasted-snippet.txt'): ScanSummary {
-  const trimmed = rawText.trim();
-  const kind = detectFileKind(label, trimmed);
+  const sanitized = redactSecrets(rawText.trim());
+  const safeLabel = sanitizeRelativePath(label) || 'pasted-snippet.txt';
+  const kind = detectFileKind(safeLabel, sanitized);
   const inferredName =
     kind === 'log'
       ? 'pasted-error.log'
@@ -157,14 +179,14 @@ export function parsePastedInput(rawText: string, label = 'pasted-snippet.txt'):
         ? 'pasted-changes.diff'
         : kind === 'git'
           ? 'pasted-git-history.txt'
-          : label;
+          : safeLabel;
 
-  const lineCount = trimmed.length === 0 ? 0 : trimmed.split(/\r?\n/).length;
+  const lineCount = sanitized.length === 0 ? 0 : sanitized.split(/\r?\n/).length;
   const parsed: ParsedFile = {
     name: inferredName,
     path: inferredName,
-    size: new Blob([trimmed]).size,
-    content: trimmed,
+    size: new Blob([sanitized]).size,
+    content: sanitized,
     language: detectLanguage(inferredName),
     lineCount,
     kind,

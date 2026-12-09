@@ -17,11 +17,29 @@ interface StoredAccount {
 const ACCOUNTS_KEY = 'devmate-accounts';
 const CURRENT_USER_KEY = 'devmate-current-user';
 const SESSIONS_PREFIX = 'devmate-sessions-';
+const MAX_STORED_SESSIONS = 20;
+const MAX_STORED_FILE_PREVIEW_CHARS = 4000;
 
 function getStore(storage?: Storage): Storage | undefined {
-  return storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  try {
+    return storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  } catch {
+    return undefined;
+  }
 }
 
+function safeSetItem(store: Storage | undefined, key: string, value: string): void {
+  if (!store) return;
+  try {
+    store.setItem(key, value);
+  } catch {
+    // Ignore storage quota or private-browsing errors gracefully
+  }
+}
+
+/**
+ * Hashes a password with SHA-256 so plaintext credentials are never persisted.
+ */
 export async function hashPassword(password: string): Promise<string> {
   if (typeof crypto !== 'undefined' && crypto.subtle) {
     const data = new TextEncoder().encode(`devmate-salt:${password}`);
@@ -30,7 +48,6 @@ export async function hashPassword(password: string): Promise<string> {
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
   }
-  // Deterministic non-plaintext fallback for restricted test environments
   let hash = 0;
   for (let i = 0; i < password.length; i++) {
     hash = (hash * 31 + password.charCodeAt(i)) >>> 0;
@@ -42,23 +59,32 @@ function readAccounts(store?: Storage): StoredAccount[] {
   const raw = store?.getItem(ACCOUNTS_KEY);
   if (!raw) return [];
   try {
-    return JSON.parse(raw) as StoredAccount[];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as StoredAccount[]) : [];
   } catch {
     return [];
   }
 }
 
+/**
+ * Returns the currently signed-in user (or Guest) from storage, or null if none.
+ */
 export function getCurrentUser(storage?: Storage): AuthUser | null {
   const store = getStore(storage);
   const raw = store?.getItem(CURRENT_USER_KEY);
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as AuthUser;
+    const parsed = JSON.parse(raw) as Partial<AuthUser>;
+    if (!parsed.id || !parsed.email || !parsed.name) return null;
+    return parsed as AuthUser;
   } catch {
     return null;
   }
 }
 
+/**
+ * Registers a new local user account with email format and minimum password validation.
+ */
 export async function signUpUser(
   email: string,
   password: string,
@@ -66,10 +92,10 @@ export async function signUpUser(
   storage?: Storage
 ): Promise<{ ok: true; user: AuthUser } | { ok: false; error: string }> {
   const cleanEmail = email.trim().toLowerCase();
-  if (!cleanEmail.includes('@') || password.length < 6) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || password.length < 6) {
     return {
       ok: false,
-      error: 'Enter a valid email and a password of at least 6 characters.',
+      error: 'Enter a valid email address and a password of at least 6 characters.',
     };
   }
 
@@ -83,16 +109,19 @@ export async function signUpUser(
   const user: AuthUser = {
     id: `user-${cleanEmail.replace(/[^a-z0-9]/g, '_')}`,
     email: cleanEmail,
-    name: (name?.trim() || cleanEmail.split('@')[0]),
+    name: name?.trim() || cleanEmail.split('@')[0],
     isGuest: false,
   };
 
   accounts.push({ ...user, passwordHash });
-  store?.setItem(ACCOUNTS_KEY, JSON.stringify(accounts));
-  store?.setItem(CURRENT_USER_KEY, JSON.stringify(user));
+  safeSetItem(store, ACCOUNTS_KEY, JSON.stringify(accounts));
+  safeSetItem(store, CURRENT_USER_KEY, JSON.stringify(user));
   return { ok: true, user };
 }
 
+/**
+ * Signs in an existing user after verifying the salted password hash.
+ */
 export async function signInUser(
   email: string,
   password: string,
@@ -118,10 +147,13 @@ export async function signInUser(
     name: account.name,
     isGuest: false,
   };
-  store?.setItem(CURRENT_USER_KEY, JSON.stringify(user));
+  safeSetItem(store, CURRENT_USER_KEY, JSON.stringify(user));
   return { ok: true, user };
 }
 
+/**
+ * Activates a guest session so users can test immediately without friction.
+ */
 export function continueAsGuest(storage?: Storage): AuthUser {
   const store = getStore(storage);
   const guest: AuthUser = {
@@ -130,31 +162,62 @@ export function continueAsGuest(storage?: Storage): AuthUser {
     name: 'Guest',
     isGuest: true,
   };
-  store?.setItem(CURRENT_USER_KEY, JSON.stringify(guest));
+  safeSetItem(store, CURRENT_USER_KEY, JSON.stringify(guest));
   return guest;
 }
 
+/**
+ * Clears the current active user from storage.
+ */
 export function signOutUser(storage?: Storage): void {
   const store = getStore(storage);
-  store?.removeItem(CURRENT_USER_KEY);
+  try {
+    store?.removeItem(CURRENT_USER_KEY);
+  } catch {
+    // Ignore storage removal errors gracefully
+  }
 }
 
+/**
+ * Compacts session payloads before persisting so storage remains fast and bounded.
+ */
+export function compactSessionsForStorage(sessions: SessionItem[]): SessionItem[] {
+  return sessions.slice(0, MAX_STORED_SESSIONS).map((s) => ({
+    ...s,
+    scan: {
+      ...s.scan,
+      files: s.scan.files.slice(0, 15).map((f) => ({
+        ...f,
+        content: f.content.slice(0, MAX_STORED_FILE_PREVIEW_CHARS),
+      })),
+    },
+  }));
+}
+
+/**
+ * Loads saved session history scoped to a specific user ID.
+ */
 export function loadUserSessions(userId: string, storage?: Storage): SessionItem[] {
   const store = getStore(storage);
   const raw = store?.getItem(`${SESSIONS_PREFIX}${userId}`);
   if (!raw) return [];
   try {
-    return JSON.parse(raw) as SessionItem[];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SessionItem[]) : [];
   } catch {
     return [];
   }
 }
 
+/**
+ * Saves bounded session history scoped to a specific user ID.
+ */
 export function saveUserSessions(
   userId: string,
   sessions: SessionItem[],
   storage?: Storage
 ): void {
   const store = getStore(storage);
-  store?.setItem(`${SESSIONS_PREFIX}${userId}`, JSON.stringify(sessions));
+  const compacted = compactSessionsForStorage(sessions);
+  safeSetItem(store, `${SESSIONS_PREFIX}${userId}`, JSON.stringify(compacted));
 }

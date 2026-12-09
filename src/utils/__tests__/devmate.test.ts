@@ -5,6 +5,7 @@ import { analyzeWithGemini } from '../geminiClient';
 import { answerFollowUpQuestion } from '../chatAssistant';
 import { applyTheme, getInitialTheme, toggleThemeMode } from '../theme';
 import {
+  compactSessionsForStorage,
   continueAsGuest,
   loadUserSessions,
   saveUserSessions,
@@ -12,7 +13,8 @@ import {
   signOutUser,
   signUpUser,
 } from '../auth';
-import { ScanSummary } from '../../types/devmate';
+import { isSensitiveFilename, redactSecrets, sanitizeRelativePath } from '../sanitizer';
+import { ScanSummary, SessionItem } from '../../types/devmate';
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -192,5 +194,57 @@ describe('DevMate Option 1 folder explanation, Theme, and Auth', () => {
       expect(restored).toHaveLength(1);
       expect(restored[0].title).toBe('auth.log');
     }
+  });
+});
+
+describe('DevMate Security, Efficiency & Analyzer Depth', () => {
+  it('redacts API keys, tokens, and prevents path traversal', () => {
+    const raw = 'VITE_GEMINI_API_KEY=AIzaSyDummyKey1234567890123456\nAuthorization: Bearer secret-jwt-token-value';
+    const clean = redactSecrets(raw);
+    expect(clean).not.toContain('AIzaSyDummyKey1234567890123456');
+    expect(clean).not.toContain('secret-jwt-token-value');
+    expect(sanitizeRelativePath('../../etc/passwd')).toBe('etc/passwd');
+    expect(isSensitiveFilename('.env.local')).toBe(true);
+    expect(isSensitiveFilename('certs/server.pem')).toBe(true);
+    expect(isSensitiveFilename('src/App.tsx')).toBe(false);
+  });
+
+  it('compacts sessions and handles storage quota errors gracefully', () => {
+    const bigText = 'x'.repeat(10000);
+    const sessions: SessionItem[] = Array.from({ length: 25 }, (_, i) => ({
+      id: `s-${i}`,
+      title: `file-${i}.ts`,
+      createdAt: '10:00',
+      scan: parsePastedInput(bigText, `file-${i}.ts`),
+      selectedAction: 'log-explainer',
+      result: null,
+    }));
+
+    const compacted = compactSessionsForStorage(sessions);
+    expect(compacted).toHaveLength(20);
+    expect(compacted[0].scan.files[0].content.length).toBeLessThanOrEqual(4000);
+
+    const throwingStorage: Storage = {
+      ...createMemoryStorage(),
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+    };
+    expect(() => saveUserSessions('user-1', sessions, throwingStorage)).not.toThrow();
+  });
+
+  it('generates async tests, extracts git authors, and categorizes releases', () => {
+    const asyncScan = parsePastedInput('export async function fetchUser(id: string) { return null; }', 'user.ts');
+    const testRes = runLocalAnalysis('test-catcher', asyncScan);
+    expect(testRes.sections[1].code).toContain('async () =>');
+
+    const gitScan = parsePastedInput('Author: Alice <alice@example.com>\nDate: 2026-12-09\n// HACK: retry timeout');
+    const branchRes = runLocalAnalysis('branch-helper', gitScan);
+    expect(branchRes.sections[2].body).toContain('Author: Alice');
+
+    const releaseScan = parsePastedInput('feat: add theme toggle\nfix: guard null payload');
+    const releaseRes = runLocalAnalysis('release-summarizer', releaseScan);
+    expect(releaseRes.sections[2].body).toContain('Features:');
+    expect(releaseRes.sections[2].body).toContain('Bug Fixes:');
   });
 });

@@ -1,8 +1,12 @@
-import { ActionOptionId, AnalysisSection, ScanSummary } from '../types/devmate';
+import { ActionOptionId, AnalysisResult, AnalysisSection, ScanSummary } from '../types/devmate';
+import { redactSecrets } from './sanitizer';
 
 const MAX_PROMPT_CHARS = 18000;
 const GEMINI_MODEL = 'gemini-2.5-flash';
 
+/**
+ * Reads the Gemini API key strictly from environment configuration (never hardcoded).
+ */
 export function getGeminiApiKey(): string | undefined {
   const key = import.meta.env?.VITE_GEMINI_API_KEY;
   if (typeof key !== 'string') return undefined;
@@ -10,6 +14,9 @@ export function getGeminiApiKey(): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/**
+ * Builds a bounded, secret-redacted context string from scanned files.
+ */
 export function buildFileContext(scan: ScanSummary, targetPath?: string): string {
   const normalized = targetPath?.trim().replace(/\\/g, '/').toLowerCase();
   const matching = normalized
@@ -24,7 +31,7 @@ export function buildFileContext(scan: ScanSummary, targetPath?: string): string
     const header = `--- FILE: ${file.path} (${file.language}, ${file.lineCount} lines) ---\n`;
     const remaining = MAX_PROMPT_CHARS - total - header.length;
     if (remaining <= 0) break;
-    const body = file.content.slice(0, remaining);
+    const body = redactSecrets(file.content).slice(0, remaining);
     chunks.push(header + body);
     total += header.length + body.length;
   }
@@ -38,24 +45,23 @@ const ACTION_PROMPTS: Record<ActionOptionId, string> = {
   'test-catcher':
     'You are DevMate. Inspect the uploaded code/diffs and generate realistic, runnable test cases (Vitest/Jest or pytest) covering empty lists, time zones, null/None/undefined values, and malformed/bad formats.',
   'branch-helper':
-    'You are DevMate. Analyze the branch/commit/PR history or code comments to flag stale/merged branches with a safe git cleanup plan and explain why confusing code was written.',
+    'You are DevMate. Analyze the branch/commit/PR history or code comments to flag stale/merged branches with a safe git cleanup plan and explain why confusing code was written and who touched it.',
   'release-summarizer':
     'You are DevMate. Summarize the commits, PRs, tickets, or changelog entries into clear updates for: 1) Daily Standup, 2) Manager/Non-Technical Teammates, and 3) Draft Release Notes.',
 };
 
+/**
+ * Calls the Google Gemini API (@google/genai) with structured JSON output and safe fallback metadata.
+ */
 export async function analyzeWithGemini(
   actionId: ActionOptionId,
   scan: ScanSummary,
   apiKeyOverride?: string,
   targetPath?: string
-): Promise<{
-  ok: true;
-  summary: string;
-  sections: AnalysisSection[];
-} | {
-  ok: false;
-  notice: string;
-}> {
+): Promise<
+  | { ok: true; summary: string; sections: AnalysisSection[] }
+  | { ok: false; notice: string }
+> {
   const apiKey = apiKeyOverride ?? getGeminiApiKey();
   if (!apiKey) {
     return {
@@ -132,7 +138,42 @@ ${context}`;
   } catch {
     return {
       ok: false,
-      notice: 'Gemini API request failed (check VITE_GEMINI_API_KEY or network); showing Local Mode analysis instead.',
+      notice:
+        'Gemini API request failed (check VITE_GEMINI_API_KEY or network); showing Local Mode analysis instead.',
     };
+  }
+}
+
+/**
+ * Answers a follow-up developer question using Gemini AI when configured.
+ */
+export async function askGeminiFollowUp(
+  question: string,
+  scan: ScanSummary,
+  result: AnalysisResult,
+  apiKeyOverride?: string
+): Promise<string | null> {
+  const apiKey = apiKeyOverride ?? getGeminiApiKey();
+  if (!apiKey || !question.trim()) return null;
+
+  try {
+    const { GoogleGenAI } = await import('@google/genai');
+    const ai = new GoogleGenAI({ apiKey });
+    const context = buildFileContext(scan);
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: `You are DevMate. Answer the user's follow-up engineering question concisely using this context.
+
+Analysis Summary (${result.actionTitle}):
+${result.summary}
+
+Code/Log Context:
+${context.slice(0, 6000)}
+
+Question: ${redactSecrets(question.trim())}`,
+    });
+    return response.text?.trim() || null;
+  } catch {
+    return null;
   }
 }
